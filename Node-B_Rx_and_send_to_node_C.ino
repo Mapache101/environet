@@ -1,92 +1,87 @@
 #include <esp_now.h>
 #include <WiFi.h>
-#include "SSD1306.h"
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 
-// Define the structure for the sensor data
+// --- OLED CONFIGURATION ---
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET    -1 
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+// --- SERIAL 2 PINS (To Node C) ---
+#define RXD2 16
+#define TXD2 17
+
+// --- DATA STRUCTURE ---
+// MUST match Node A
 typedef struct struct_message {
-  float temperature;
-  float humidity;
-  int soilMoisture;
-  int lightIntensity;
-} struct_message;
+  float temp;
+  float hum;
+  int light;
+  int soil;
+  int readingId;
+} __attribute__((packed)) struct_message;
 
-// Create an instance of the data structure
 struct_message myData;
 
-// Initialize the OLED display on I2C address 0x3C, with SDA on GPIO 5 and SCL on GPIO 4
-SSD1306 screen(0x3c, 5, 4);
-
-// Use Hardware Serial port 2 for communication with Node C
-HardwareSerial MySerial(2);
-
-// Callback function that is executed when ESP-NOW data is received
-void OnDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
-  // Copy the incoming data into our struct
+// --- CALLBACK: DATA RECEIVED ---
+void OnDataRecv(const uint8_t * mac, const uint8_t *incomingData, int len) {
   memcpy(&myData, incomingData, sizeof(myData));
   
-  // Update the OLED screen with the new data
-  displayData();
-  
-  // ==================== UPDATED SECTION START ====================
-  // Send data to Node C as formatted text strings, each on a new line.
-  // This matches the format that Node C's code is expecting.
-  MySerial.println("Temp: " + String(myData.temperature));
-  MySerial.println("Humidity: " + String(myData.humidity));
-  MySerial.println("Soil Moisture: " + String(myData.soilMoisture));
-  MySerial.println("Light: " + String(myData.lightIntensity));
-  // ===================== UPDATED SECTION END =====================
+  // 1. DISPLAY ON OLED
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.print("Temp: "); display.print(myData.temp); display.println(" C");
+  display.print("Hum:  "); display.print(myData.hum); display.println(" %");
+  display.print("Light:"); display.println(myData.light);
+  display.print("Soil: "); display.println(myData.soil);
+  display.display();
+
+  // 2. SEND TO NODE C (CLEAN DATA ONLY)
+  // Format: <temp,hum,light,soil>
+  // The < > brackets are critical for Node C's robust parser
+  Serial2.printf("<%.2f,%.2f,%d,%d>\n", myData.temp, myData.hum, myData.light, myData.soil);
+
+  // 3. DEBUG TO COMPUTER (USB)
+  Serial.print("Received ID: ");
+  Serial.println(myData.readingId);
 }
 
 void setup() {
-  // Start the built-in serial monitor for debugging
+  // Init Serial for Debugging (USB)
   Serial.begin(115200);
+  
+  // Init Serial for Node C communication
+  Serial2.begin(9600, SERIAL_8N1, RXD2, TXD2);
 
-  // Start the serial communication with Node C (UART2)
-  // RX is on GPIO 13, TX is on GPIO 15
-  MySerial.begin(115200, SERIAL_8N1, 13, 15);
+  // Init OLED
+  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) { 
+    Serial.println(F("SSD1306 allocation failed"));
+    for(;;);
+  }
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0,0);
+  display.println("Node B Ready...");
+  display.display();
 
-  // Set the device as a Wi-Fi Station
+  // Init WiFi
   WiFi.mode(WIFI_STA);
-  delay(100);
 
-  // Initialize the OLED screen
-  screen.init();
-  screen.setFont(ArialMT_Plain_10);
-
-  // Initialize ESP-NOW
+  // Init ESP-NOW
   if (esp_now_init() != ESP_OK) {
     Serial.println("Error initializing ESP-NOW");
     return;
   }
 
-  // Register the receiver callback function
+  // Register Receive Callback
   esp_now_register_recv_cb(OnDataRecv);
-  Serial.println("ESP-NOW Initialized. Ready to receive.");
 }
 
 void loop() {
-  // This part of the loop is for receiving confirmation messages back from Node C.
-  // It is not required for the main functionality but can be useful.
-void loop() {
-  if (MySerial.available()) {
-    String message = MySerial.readStringUntil('\n');
-    message.trim(); // Removes any leading/trailing whitespace and \r
-    if (message == "Uploaded") {
-      screen.drawString(0, 48, "Upload Complete");
-      screen.display();
-      delay(5000);
-      displayData(); // Refresh the display after showing the message
-    }
-  }
-}
-
-// Function to display sensor data on the OLED screen
-void displayData() {
-  screen.clear();
-  screen.setTextAlignment(TEXT_ALIGN_LEFT);
-  screen.drawString(0, 0, "Temp: " + String(myData.temperature) + "°C");
-  screen.drawString(0, 12, "Humidity: " + String(myData.humidity) + "%");
-  screen.drawString(0, 24, "Soil Moisture: " + String(myData.soilMoisture) + "%");
-  screen.drawString(0, 36, "Light: " + String(myData.lightIntensity));
-  screen.display();
+  // Nothing to do here, everything happens in OnDataRecv
+  delay(1000); 
 }
